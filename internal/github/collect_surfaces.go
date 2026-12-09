@@ -298,6 +298,28 @@ func collectActionsSettings(ctx context.Context, gh GitHub, cp engine.CurrentPha
 		fmt.Sprintf("/repos/%s/%s/actions/permissions[*]", org, repo), data)
 }
 
+// GitHub blocks pull_request_target by default only on public repos. The three
+// most recent runs are enough for normalize to tell a blocked workflow apart.
+func collectPRTRuns(ctx context.Context, gh GitHub, cp engine.CurrentPhase, org, repo string, workflows []string) error {
+	if len(workflows) == 0 || repoVisibility(cp.RunDir, repo) != "public" {
+		return nil
+	}
+	runs := map[string]any{}
+	query := url.Values{"event": []string{"pull_request_target"}, "per_page": []string{"3"}}.Encode()
+	for _, wf := range workflows {
+		raw, status, err := softGet(ctx, gh, fmt.Sprintf("/repos/%s/%s/actions/workflows/%s/runs?%s", org, repo, url.PathEscape(wf), query))
+		if err != nil {
+			return err
+		}
+		runs[wf] = rawOrNull(raw)
+		if status == 403 {
+			break
+		}
+	}
+	return envelope(cp, engine.CollectPRTRuns(repo), "00_collect_prt_runs.py",
+		fmt.Sprintf("/repos/%s/%s/actions/workflows/*/runs?event=pull_request_target", org, repo), map[string]any{"workflows": runs})
+}
+
 // The list endpoints return summaries only, so per-id detail is fetched for the
 // rules[]/bypass_actors[] that branch selection and scans need.
 func collectRulesets(ctx context.Context, gh GitHub, cp engine.CurrentPhase, org, repo string) error {

@@ -76,6 +76,7 @@ type collectWorkflowStats struct {
 	LocalActions           int
 	Reusables              int
 	MarketplaceResolutions int
+	PRTWorkflows           []string
 }
 
 func (s collectWorkflowStats) total() int {
@@ -131,6 +132,9 @@ func collectRepoWorkflows(ctx context.Context, gh GitHub, cp engine.CurrentPhase
 		stats.Workflows++
 
 		text := decodeUTF8Replace(body)
+		if strings.Contains(text, "pull_request_target") {
+			stats.PRTWorkflows = append(stats.PRTWorkflows, filename)
+		}
 		for _, refStr := range parseUsesReferences(text) {
 			info := classifyUses(refStr)
 			switch info.Kind {

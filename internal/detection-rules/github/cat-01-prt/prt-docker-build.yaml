@@ -19,6 +19,7 @@ where:
 
 evidence:
   - "PRT job checks out PR head and runs docker_build sink — sinks: {{ sinks }}"
+  - "{{ prt_run_evidence }}"
 
 remediation_hint: >
   Move build/push to a downstream workflow_run that does not check out PR head;

@@ -99,6 +99,8 @@ func normalizeJobs(ctx context.Context, prior engine.PriorPhase, cp engine.Curre
 			branch = loadDefaultBranch(prior, repo)
 		}
 		repoDefault := loadRepoDefaultPerms(prior, repo)
+		prtRuns := loadPRTRuns(prior, repo)
+		visibility := repoVisibility(prior.RunDir, repo)
 
 		dirPath := filepath.Join(workflowsRoot, dirName)
 		for _, yamlName := range workflowYAMLNames(dirPath) {
@@ -119,6 +121,7 @@ func normalizeJobs(ctx context.Context, prior engine.PriorPhase, cp engine.Curre
 				orgDefault:     orgDefault,
 				refResolutions: refResolutions,
 				secretScopes:   secretScopes,
+				prt:            newPRTBlockInput(visibility, prtRuns, yamlName),
 			})
 			if err != nil {
 				timer.Errors = append(timer.Errors, fmt.Sprintf("%s: %v", relpath, err))
@@ -184,6 +187,7 @@ type normalizeCtx struct {
 	orgDefault     string
 	refResolutions map[string]string
 	secretScopes   secretScopeIndex
+	prt            prtBlockInput
 }
 
 func normalizeWorkflowText(text string, nc normalizeCtx) ([]JobFact, error) {
@@ -236,6 +240,7 @@ func normalizeWorkflowText(text string, nc normalizeCtx) ([]JobFact, error) {
 			jobNode:           jobsMap[jobID],
 			triggers:          triggers,
 			triggerFilters:    triggerFilters,
+			prt:               nc.prt,
 			workflowPermsNode: workflowPermsNode,
 			repoDefault:       nc.repoDefault,
 			orgDefault:        nc.orgDefault,
@@ -276,6 +281,7 @@ type jobInputs struct {
 	jobNode           *LineNode
 	triggers          []string
 	triggerFilters    map[string]TriggerFilter
+	prt               prtBlockInput
 	workflowPermsNode *LineNode
 	repoDefault       string
 	orgDefault        string
@@ -502,6 +508,8 @@ func normalizeJob(in jobInputs) (JobFact, bool) {
 		}
 	}
 
+	prtStatus, prtEvidence := prtBlockEvidence(in.triggers, in.prt)
+
 	return JobFact{
 		ID:         engine.JobKey(in.repo, in.branch, in.isDefaultBranch, in.workflowFilename, in.jobID),
 		Provenance: &JobProvenance{WorkflowFile: in.relpath, YAMLLineRange: lineRangeOrZero(in.jobNode.Range()), Repo: in.repo},
@@ -517,6 +525,8 @@ func normalizeJob(in jobInputs) (JobFact, bool) {
 		Triggers:            nonNilSlice(in.triggers),
 		TriggerFilters:      nonNilFilters(in.triggerFilters),
 		TriggerClassSummary: triggerClassSummary(in.triggers),
+		PRTRunHistory:       prtStatus,
+		PRTRunEvidence:      prtEvidence,
 
 		AttackerContextFieldsReferenced:        attackerAll,
 		AttackerContextFieldsReferencedExec:    attackerExec,
