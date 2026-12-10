@@ -26,6 +26,7 @@ const (
 var prtUnaffectedTriggers = []string{"issue_comment", "pull_request_review", "pull_request_review_comment"}
 
 type prtRun struct {
+	Status     string    `json:"status"`
 	Conclusion string    `json:"conclusion"`
 	CreatedAt  time.Time `json:"created_at"`
 }
@@ -55,8 +56,13 @@ func prtRunsBlocked(runs []prtRun) bool {
 
 func prtRunFailedToStart(r prtRun) bool { return r.Conclusion == "startup_failure" }
 
-// Evidence only: the result never changes what a workflow is triggered by. A
-// run with a null conclusion (queued) was scheduled, so it counts as started.
+// A queued, waiting, requested or pending run has not started and can still end
+// startup_failure, so only an in-progress or completed run shows the trigger runs.
+func prtRunStarted(r prtRun) bool {
+	return r.Status == "in_progress" || (r.Status == "completed" && !prtRunFailedToStart(r))
+}
+
+// Evidence only: the result never changes what a workflow is triggered by.
 func prtBlockEvidence(triggers []string, in prtBlockInput) (status, sentence string) {
 	var conclusion string
 	switch {
@@ -94,7 +100,7 @@ func prtRunsVerdict(runs []prtRun) (status, sentence string) {
 		return prtLikelyBlocked, "The 3 newest pull_request_target runs all failed to start (startup_failure) after GitHub's default block began on 2026-12-02, so the trigger is likely blocked " + prtPolicyOverride + "."
 	case !postBlock:
 		return prtNotRunSinceBlock, "No pull_request_target run has happened since GitHub's default block began on 2026-12-02. GitHub blocks it by default on public repos " + prtPolicyOverride + "; this is not confirmed."
-	case !prtRunFailedToStart(runs[0]):
+	case prtRunStarted(runs[0]):
 		return prtLive, "The newest pull_request_target run started after GitHub's default block began on 2026-12-02, so the trigger is live."
 	}
 	return prtHistoryUnknown, "The pull_request_target run history is inconclusive, so whether " + prtBlockName + " applies is not established."

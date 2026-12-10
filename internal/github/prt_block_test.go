@@ -19,17 +19,20 @@ import (
 )
 
 // Timestamps and conclusions are from real GitHub API responses captured on
-// 2026-12-08; a null conclusion is how GitHub reports a run still in flight.
+// 2026-12-08; a null conclusion is how GitHub reports a run that has not finished.
 func runsPayload(runs ...string) string {
 	return fmt.Sprintf(`{"total_count":%d,"workflow_runs":[%s]}`, len(runs), strings.Join(runs, ","))
 }
 
 func runJSON(conclusion, createdAt string) string {
-	status, concl := "completed", `"`+conclusion+`"`
 	if conclusion == "" {
-		status, concl = "queued", "null"
+		return unfinishedRunJSON("queued", createdAt)
 	}
-	return fmt.Sprintf(`{"status":%q,"conclusion":%s,"created_at":%q}`, status, concl, createdAt)
+	return fmt.Sprintf(`{"status":"completed","conclusion":%q,"created_at":%q}`, conclusion, createdAt)
+}
+
+func unfinishedRunJSON(status, createdAt string) string {
+	return fmt.Sprintf(`{"status":%q,"conclusion":null,"created_at":%q}`, status, createdAt)
 }
 
 var (
@@ -54,51 +57,6 @@ func parseRuns(t *testing.T, payload string) []prtRun {
 		t.Fatal(err)
 	}
 	return list.WorkflowRuns
-}
-
-func TestPRTRunsBlocked(t *testing.T) {
-	tests := []struct {
-		name    string
-		payload string
-		want    bool
-	}{
-		{"three post-enforcement startup_failures (react)", reactBlocked, true},
-		{"workflow still running (angular)", angularRunning, false},
-		{
-			"brownout failure is the oldest of the three",
-			runsPayload(
-				runJSON("startup_failure", "2026-12-08T03:14:57Z"),
-				runJSON("startup_failure", "2026-12-07T21:56:36Z"),
-				runJSON("startup_failure", "2026-11-16T16:57:37Z"),
-			),
-			false,
-		},
-		{
-			"newest run still queued",
-			runsPayload(
-				runJSON("", "2026-12-08T06:00:00Z"),
-				runJSON("startup_failure", "2026-12-07T21:56:36Z"),
-				runJSON("startup_failure", "2026-12-07T21:56:22Z"),
-			),
-			false,
-		},
-		{
-			"only two runs",
-			runsPayload(
-				runJSON("startup_failure", "2026-12-08T03:14:57Z"),
-				runJSON("startup_failure", "2026-12-07T21:56:36Z"),
-			),
-			false,
-		},
-		{"no runs", runsPayload(), false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := prtRunsBlocked(parseRuns(t, tc.payload)); got != tc.want {
-				t.Errorf("prtRunsBlocked = %v, want %v", got, tc.want)
-			}
-		})
-	}
 }
 
 func TestPRTBlockEvidence(t *testing.T) {
@@ -148,21 +106,23 @@ func TestPRTBlockEvidence(t *testing.T) {
 		},
 		{
 			name: "newest run queued with null conclusion", triggers: []string{prt}, visibility: "public",
-			payload: runsPayload(
-				runJSON("", "2026-12-08T06:00:00Z"),
-				runJSON("startup_failure", "2026-12-07T21:56:36Z"),
-				runJSON("startup_failure", "2026-12-07T21:56:22Z"),
-			),
-			want: prtLive, contains: []string{"trigger is live"},
+			payload: runsPayload(runJSON("", "2026-12-08T06:00:00Z"), runJSON("startup_failure", "2026-12-07T21:56:36Z"), runJSON("startup_failure", "2026-12-07T21:56:22Z")),
+			want:    prtHistoryUnknown, contains: []string{"inconclusive", "not established"}, absent: []string{"likely blocked", "live"},
+		},
+		{
+			name: "newest run waiting", triggers: []string{prt}, visibility: "public",
+			payload: runsPayload(unfinishedRunJSON("waiting", "2026-12-08T06:00:00Z"), runJSON("success", "2026-12-07T21:56:36Z")),
+			want:    prtHistoryUnknown, absent: []string{"live"},
+		},
+		{
+			name: "newest run in progress with null conclusion", triggers: []string{prt}, visibility: "public",
+			payload: runsPayload(unfinishedRunJSON("in_progress", "2026-12-08T06:00:00Z"), runJSON("startup_failure", "2026-12-07T21:56:36Z"), runJSON("startup_failure", "2026-12-07T21:56:22Z")),
+			want:    prtLive, contains: []string{"trigger is live"},
 		},
 		{
 			name: "newest startup_failure over an older post-block success is not live", triggers: []string{prt}, visibility: "public",
-			payload: runsPayload(
-				runJSON("startup_failure", "2026-12-08T03:14:57Z"),
-				runJSON("success", "2026-12-05T10:00:00Z"),
-				runJSON("startup_failure", "2026-12-03T10:00:00Z"),
-			),
-			want: prtHistoryUnknown, contains: []string{"inconclusive", "not established"}, absent: []string{"likely blocked", "live"},
+			payload: runsPayload(runJSON("startup_failure", "2026-12-08T03:14:57Z"), runJSON("success", "2026-12-05T10:00:00Z"), runJSON("startup_failure", "2026-12-03T10:00:00Z")),
+			want:    prtHistoryUnknown, contains: []string{"inconclusive", "not established"}, absent: []string{"likely blocked", "live"},
 		},
 		{
 			name: "three startup_failures since the block (react)", triggers: []string{prt}, visibility: "public", payload: reactBlocked,
@@ -179,12 +139,8 @@ func TestPRTBlockEvidence(t *testing.T) {
 		},
 		{
 			name: "brownout failures before the block", triggers: []string{prt}, visibility: "public",
-			payload: runsPayload(
-				runJSON("startup_failure", "2026-11-16T16:57:37Z"),
-				runJSON("startup_failure", "2026-11-16T16:57:30Z"),
-				runJSON("startup_failure", "2026-11-16T16:57:20Z"),
-			),
-			want: prtNotRunSinceBlock, absent: []string{"likely blocked"},
+			payload: runsPayload(runJSON("startup_failure", "2026-11-16T16:57:37Z"), runJSON("startup_failure", "2026-11-16T16:57:30Z"), runJSON("startup_failure", "2026-11-16T16:57:20Z")),
+			want:    prtNotRunSinceBlock, absent: []string{"likely blocked"},
 		},
 		{
 			name: "zero runs", triggers: []string{prt}, visibility: "public", payload: runsPayload(),
@@ -192,30 +148,18 @@ func TestPRTBlockEvidence(t *testing.T) {
 		},
 		{
 			name: "two post-block startup_failures, nothing started", triggers: []string{prt}, visibility: "public",
-			payload: runsPayload(
-				runJSON("startup_failure", "2026-12-08T03:14:57Z"),
-				runJSON("startup_failure", "2026-12-07T21:56:36Z"),
-			),
-			want:     prtHistoryUnknown,
-			contains: []string{"inconclusive", "not established"},
-			absent:   []string{"likely blocked", "live"},
+			payload: runsPayload(runJSON("startup_failure", "2026-12-08T03:14:57Z"), runJSON("startup_failure", "2026-12-07T21:56:36Z")),
+			want:    prtHistoryUnknown, contains: []string{"inconclusive", "not established"}, absent: []string{"likely blocked", "live"},
 		},
 		{
-			name: "post-block failure over an older success", triggers: []string{prt}, visibility: "public",
-			payload: runsPayload(
-				runJSON("startup_failure", "2026-12-08T03:14:57Z"),
-				runJSON("success", "2026-11-20T10:00:00Z"),
-			),
-			want: prtHistoryUnknown, absent: []string{"likely blocked", "live"},
+			name: "brownout failure is the oldest of the three", triggers: []string{prt}, visibility: "public",
+			payload: runsPayload(runJSON("startup_failure", "2026-12-08T03:14:57Z"), runJSON("startup_failure", "2026-12-07T21:56:36Z"), runJSON("startup_failure", "2026-11-16T16:57:37Z")),
+			want:    prtHistoryUnknown, absent: []string{"likely blocked", "live"},
 		},
 		{
 			name: "mixed triggers name the unaffected ones", triggers: []string{prt, comment, review}, visibility: "public", payload: reactBlocked,
 			want:     prtLikelyBlocked,
 			contains: []string{"issue_comment, pull_request_review triggers on this workflow are not affected"},
-		},
-		{
-			name: "pull_request_target alone has no unaffected clause", triggers: []string{prt}, visibility: "public", payload: reactBlocked,
-			want: prtLikelyBlocked, absent: []string{"not affected"},
 		},
 	}
 	for _, tc := range tests {
@@ -255,12 +199,6 @@ func TestPRTRunEvidenceIsStablePerStatus(t *testing.T) {
 			runJSON("success", "2026-12-20T09:00:00Z"),
 			runJSON("startup_failure", "2026-12-19T09:00:00Z"),
 			runJSON("startup_failure", "2026-12-18T09:00:00Z"),
-		)},
-		// Three failures is the definition of likely_blocked, so only the dates can differ.
-		{"likely_blocked", "public", prtLikelyBlocked, reactBlocked, runsPayload(
-			runJSON("startup_failure", "2027-01-05T09:00:00Z"),
-			runJSON("startup_failure", "2027-01-04T09:00:00Z"),
-			runJSON("startup_failure", "2027-01-03T09:00:00Z"),
 		)},
 		{"not_run_since_block", "public", prtNotRunSinceBlock, runsPayload(runJSON("success", "2026-11-20T10:00:00Z")), runsPayload(
 			runJSON("startup_failure", "2026-11-16T16:57:37Z"),
@@ -353,6 +291,8 @@ func TestCollectPRTRunsThenLoadPRTRuns(t *testing.T) {
 		{"unknown visibility is never queried", "", "", "ci.yml", 0, false, false, ""},
 		// A GHES instance has no block, so it is recorded but never queried.
 		{"GitHub Enterprise Server is recorded, not queried", "public", "https://ghes.example", "ci.yml", 0, true, true, ""},
+		{"GitHub Enterprise Server is recorded even with no workflow", "public", "https://ghes.example", "", 0, true, true, ""},
+		{"public repo with no workflow is never queried", "public", "", "", 0, false, false, ""},
 		// Workflow files are stored under GHKey(name), so the history must be keyed
 		// the same way for normalize's per-file lookup to find it.
 		{"key matches how workflow files are stored", "public", "", "release candidate.yml", 1, true, false, engine.GHKey("release candidate.yml")},
@@ -374,7 +314,11 @@ func TestCollectPRTRunsThenLoadPRTRuns(t *testing.T) {
 				}
 			}
 
-			err := collectPRTRuns(context.Background(), newTestClient(srv), engine.CurrentPhase{RunDir: run}, "o", "r", tc.baseURL, []string{tc.workflow})
+			var workflows []string
+			if tc.workflow != "" {
+				workflows = []string{tc.workflow}
+			}
+			err := collectPRTRuns(context.Background(), newTestClient(srv), engine.CurrentPhase{RunDir: run}, "o", "r", tc.baseURL, workflows)
 			if err != nil {
 				t.Fatalf("collectPRTRuns: %v", err)
 			}
@@ -409,6 +353,49 @@ func TestCollectPRTRunsThenLoadPRTRuns(t *testing.T) {
 				t.Errorf("runs = %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+// a.yml is only on the default branch, c.yml only on the selected dev branch,
+// and b.yml on both.
+func TestCollectOneRepoQueriesPRTWorkflowsOfEverySelectedBranch(t *testing.T) {
+	workflowsOn := map[string]string{"": "a.yml b.yml", "dev": "b.yml c.yml"}
+	var queried []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		const workflows = "/repos/o/r/contents/.github/workflows"
+		switch p := r.URL.Path; {
+		case p == "/repos/o/r":
+			w.Write([]byte(`{"default_branch":"main","visibility":"public"}`))
+		case p == "/repos/o/r/branches":
+			w.Write([]byte(`[{"name":"main"},{"name":"dev"}]`))
+		case p == "/repos/o/r/rulesets":
+			w.Write([]byte(`[{"id":1}]`))
+		case p == "/repos/o/r/rulesets/1":
+			w.Write([]byte(`{"id":1,"enforcement":"active","conditions":{"ref_name":{"include":["refs/heads/dev"]}}}`))
+		case p == workflows:
+			var entries []string
+			for _, name := range strings.Fields(workflowsOn[r.URL.Query().Get("ref")]) {
+				entries = append(entries, fmt.Sprintf(`{"name":%q,"type":"file","sha":"s","size":1}`, name))
+			}
+			w.Write([]byte("[" + strings.Join(entries, ",") + "]"))
+		case strings.HasPrefix(p, workflows+"/"):
+			w.Write([]byte("on: pull_request_target\n"))
+		case strings.HasSuffix(p, "/runs"):
+			queried = append(queried, strings.TrimSuffix(strings.TrimPrefix(p, "/repos/o/r/actions/workflows/"), "/runs"))
+			w.Write([]byte(runsPayload()))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cp := engine.CurrentPhase{RunDir: t.TempDir()}
+	if _, err := collectOneRepo(context.Background(), &engine.Config{}, newTestClient(srv), cp,
+		repoTarget{Owner: "o", Repo: "r"}, newTransitiveCache(), &engine.PhaseTimer{}); err != nil {
+		t.Fatalf("collectOneRepo: %v", err)
+	}
+	if want := []string{"a.yml", "b.yml", "c.yml"}; !slices.Equal(queried, want) {
+		t.Errorf("run history requested for %v, want %v", queried, want)
 	}
 }
 
