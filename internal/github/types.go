@@ -115,8 +115,6 @@ type JobFact struct {
 	TriggerClassSummary TriggerClassSummary      `json:"trigger_class_summary"`
 	PRTRunHistory       string                   `json:"prt_run_history"`
 	PRTRunEvidence      string                   `json:"prt_run_evidence"`
-	PRTNewestRunAt      *string                  `json:"prt_newest_run_at"`
-	PRTRunsFailed       *int                     `json:"prt_runs_failed"`
 
 	AttackerContextFieldsReferenced        []string `json:"attacker_context_fields_referenced"`
 	AttackerContextFieldsReferencedExec    []string `json:"attacker_context_fields_referenced_exec"`

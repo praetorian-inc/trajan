@@ -32,12 +32,22 @@ type prtRun struct {
 }
 
 // collected tells a workflow with no runs apart from one whose history was
-// never collected or could not be read.
+// never collected or could not be read. nonDefaultBranch marks a copy of the
+// workflow on a branch other than the default: on github.com and GHE.com,
+// pull_request_target runs the default branch's copy, so run history never
+// applies to it. On GHES it may run the PR base branch's copy, so a GHES repo
+// reports the GHES reason instead. cloud is true only when collect's run-history
+// file exists and does not record GitHub Enterprise Server (github.com or
+// GHE.com); a scan with no file (e.g. collected before this feature) leaves the
+// instance unknown, so the non-default-branch reason is not claimed.
+// newPRTBlockInput derives it from the loaded runs map being non-nil.
 type prtBlockInput struct {
-	visibility string
-	ghes       bool
-	runs       []prtRun
-	collected  bool
+	visibility       string
+	ghes             bool
+	cloud            bool
+	runs             []prtRun
+	collected        bool
+	nonDefaultBranch bool
 }
 
 // A blocked run never starts, so its conclusion is startup_failure. Three in a
@@ -72,6 +82,9 @@ func prtBlockEvidence(triggers []string, in prtBlockInput) (status, sentence str
 	case in.ghes:
 		status = prtNotApplicable
 		conclusion = prtBlockName + " does not apply: the repo is on GitHub Enterprise Server, which has no such block."
+	case in.nonDefaultBranch && in.cloud:
+		status = prtNotApplicable
+		conclusion = prtBlockName + " does not apply to this copy of the workflow: pull_request_target runs the default branch's copy of a workflow file, not this branch's copy."
 	case in.visibility != "" && in.visibility != "public":
 		status = prtNotApplicable
 		conclusion = fmt.Sprintf("%s does not apply: the repo is %s.", prtBlockName, in.visibility)
@@ -92,7 +105,7 @@ func prtBlockEvidence(triggers []string, in prtBlockInput) (status, sentence str
 }
 
 // The sentences are fixed per status because they are hashed into the finding
-// fingerprint; run dates and counts live in prtRunFacts instead.
+// fingerprint, so they carry no run dates or counts.
 func prtRunsVerdict(runs []prtRun) (status, sentence string) {
 	postBlock := slices.ContainsFunc(runs, func(r prtRun) bool { return !r.CreatedAt.Before(prtDefaultBlockStart) })
 	switch {
@@ -106,29 +119,13 @@ func prtRunsVerdict(runs []prtRun) (status, sentence string) {
 	return prtHistoryUnknown, "The pull_request_target run history is inconclusive, so whether " + prtBlockName + " applies is not established."
 }
 
-// Structured facts for the job; no rule template references them, so they
-// never reach the fingerprint. Both are nil when no runs were collected.
-func prtRunFacts(runs []prtRun) (newestRunAt *string, runsFailed *int) {
-	if len(runs) == 0 {
-		return nil, nil
-	}
-	failed := 0
-	for _, r := range runs {
-		if prtRunFailedToStart(r) {
-			failed++
-		}
-	}
-	at := engine.IsoformatUTC(runs[0].CreatedAt)
-	return &at, &failed
-}
-
 func unaffectedTriggers(triggers []string) []string {
 	return slices.DeleteFunc(slices.Clone(triggers), func(t string) bool { return !slices.Contains(prtUnaffectedTriggers, t) })
 }
 
 func newPRTBlockInput(visibility string, ghes bool, runs map[string][]prtRun, workflow string) prtBlockInput {
 	r, collected := runs[workflow]
-	return prtBlockInput{visibility: visibility, ghes: ghes, runs: r, collected: collected}
+	return prtBlockInput{visibility: visibility, ghes: ghes, cloud: !ghes && runs != nil, runs: r, collected: collected}
 }
 
 // ghes reports the instance kind collect recorded; normalize may run without
@@ -142,7 +139,7 @@ func loadPRTRuns(prior engine.PriorPhase, repo string) (runs map[string][]prtRun
 			} `json:"workflows"`
 		} `json:"data"`
 	}
-	if engine.ReadJSON(prior.Abs(engine.CollectPRTRuns(repo)), &env) != nil {
+	if engine.ReadJSON(prior.Abs(engine.CollectPRTRuns(repo)), &env) != nil || env.Data.Workflows == nil {
 		return nil, false
 	}
 	runs = map[string][]prtRun{}

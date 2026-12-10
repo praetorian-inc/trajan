@@ -67,6 +67,7 @@ func TestPRTBlockEvidence(t *testing.T) {
 		visibility string
 		ghes       bool
 		uncollect  bool
+		nonDefault bool
 		payload    string
 		want       string
 		contains   []string
@@ -76,6 +77,18 @@ func TestPRTBlockEvidence(t *testing.T) {
 			name: "no pull_request_target trigger", triggers: []string{comment}, visibility: "public", payload: reactBlocked,
 			want:     prtNotApplicable,
 			contains: []string{"no pull_request_target trigger", "issue_comment trigger on this workflow is not affected"},
+		},
+		{
+			name: "copy on a non-default branch", triggers: []string{prt}, visibility: "public", payload: reactBlocked, nonDefault: true,
+			want:     prtNotApplicable,
+			contains: []string{"does not apply to this copy of the workflow", "runs the default branch's copy of a workflow file, not this branch's copy"},
+			absent:   []string{"likely blocked", "live"},
+		},
+		{
+			name: "GitHub Enterprise Server copy on a non-default branch gets the GHES reason", triggers: []string{prt}, visibility: "public", ghes: true, payload: reactBlocked, nonDefault: true,
+			want:     prtNotApplicable,
+			contains: []string{"GitHub Enterprise Server", "no such block"},
+			absent:   []string{"does not apply to this copy of the workflow", "default branch's copy", "likely blocked", "live"},
 		},
 		{
 			name: "private repo", triggers: []string{prt}, visibility: "private", payload: reactBlocked,
@@ -168,7 +181,9 @@ func TestPRTBlockEvidence(t *testing.T) {
 			if !tc.uncollect {
 				runs = map[string][]prtRun{"ci.yml": parseRuns(t, tc.payload)}
 			}
-			status, sentence := prtBlockEvidence(tc.triggers, newPRTBlockInput(tc.visibility, tc.ghes, runs, "ci.yml"))
+			in := newPRTBlockInput(tc.visibility, tc.ghes, runs, "ci.yml")
+			in.nonDefaultBranch = tc.nonDefault
+			status, sentence := prtBlockEvidence(tc.triggers, in)
 			if status != tc.want {
 				t.Errorf("status = %q, want %q (sentence: %s)", status, tc.want, sentence)
 			}
@@ -214,15 +229,11 @@ func TestPRTRunEvidenceIsStablePerStatus(t *testing.T) {
 		)},
 		{"not_applicable", "private", prtNotApplicable, reactBlocked, angularRunning},
 	}
-	facts := func(runs []prtRun) string {
-		at, failed := prtRunFacts(runs)
-		return fmt.Sprint(*at, " ", *failed)
-	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			a, b := parseRuns(t, tc.a), parseRuns(t, tc.b)
-			if facts(a) == facts(b) {
-				t.Fatalf("fixture pair does not vary the run date or failure count: %s", facts(a))
+			if a[0].CreatedAt.Equal(b[0].CreatedAt) {
+				t.Fatalf("fixture pair does not vary the newest run date: %s", a[0].CreatedAt)
 			}
 			evidence := func(runs []prtRun) string {
 				status, sentence := prtBlockEvidence([]string{"pull_request_target"},
@@ -237,41 +248,6 @@ func TestPRTRunEvidenceIsStablePerStatus(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestPRTRunFacts(t *testing.T) {
-	tests := []struct {
-		name       string
-		payload    string
-		wantAt     string
-		wantFailed int
-	}{
-		{"all three failed (react)", reactBlocked, "2026-12-08T03:14:57+00:00", 3},
-		{"none failed (angular)", angularRunning, "2026-12-08T05:03:01+00:00", 0},
-		{"newest queued, two failed", runsPayload(
-			runJSON("", "2026-12-08T06:00:00Z"),
-			runJSON("startup_failure", "2026-12-07T21:56:36Z"),
-			runJSON("startup_failure", "2026-12-07T21:56:22Z"),
-		), "2026-12-08T06:00:00+00:00", 2},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			at, failed := prtRunFacts(parseRuns(t, tc.payload))
-			if at == nil || failed == nil {
-				t.Fatalf("prtRunFacts = (%v, %v), want non-nil", at, failed)
-			}
-			if *at != tc.wantAt || *failed != tc.wantFailed {
-				t.Errorf("prtRunFacts = (%s, %d), want (%s, %d)", *at, *failed, tc.wantAt, tc.wantFailed)
-			}
-		})
-	}
-	t.Run("no runs", func(t *testing.T) {
-		for _, runs := range [][]prtRun{nil, parseRuns(t, runsPayload())} {
-			if at, failed := prtRunFacts(runs); at != nil || failed != nil {
-				t.Errorf("prtRunFacts(%v) = (%v, %v), want (nil, nil)", runs, at, failed)
-			}
-		}
-	})
 }
 
 func writeRepoVisibility(t *testing.T, run, visibility string) {
@@ -295,12 +271,12 @@ func TestCollectPRTRunsThenLoadPRTRuns(t *testing.T) {
 	}{
 		{"public repo is queried", "public", "", "ci.yml", 1, true, false, "ci.yml"},
 		{"GHE.com data residency is queried", "public", "https://acme.ghe.com", "ci.yml", 1, true, false, "ci.yml"},
-		{"private repo is never queried", "private", "", "ci.yml", 0, false, false, ""},
-		{"unknown visibility is never queried", "", "", "ci.yml", 0, false, false, ""},
+		{"private repo is never queried", "private", "", "ci.yml", 0, true, false, ""},
+		{"unknown visibility is never queried", "", "", "ci.yml", 0, true, false, ""},
 		// A GHES instance has no block, so it is recorded but never queried.
 		{"GitHub Enterprise Server is recorded, not queried", "public", "https://ghes.example", "ci.yml", 0, true, true, ""},
 		{"GitHub Enterprise Server is recorded even with no workflow", "public", "https://ghes.example", "", 0, true, true, ""},
-		{"public repo with no workflow is never queried", "public", "", "", 0, false, false, ""},
+		{"public repo with no workflow is never queried", "public", "", "", 0, true, false, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -358,9 +334,9 @@ func TestCollectPRTRunsThenLoadPRTRuns(t *testing.T) {
 	}
 }
 
-// a.yml is only on the default branch, c.yml only on the selected dev branch,
-// and b.yml on both.
-func TestCollectOneRepoQueriesPRTWorkflowsOfEverySelectedBranch(t *testing.T) {
+// pull_request_target runs the default branch's copy, so c.yml, which exists
+// only on the selected dev branch, has no run history worth querying.
+func TestCollectOneRepoQueriesPRTWorkflowsOfDefaultBranchOnly(t *testing.T) {
 	workflowsOn := map[string]string{"": "a.yml b.yml", "dev": "b.yml c.yml"}
 	var queried []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -396,7 +372,7 @@ func TestCollectOneRepoQueriesPRTWorkflowsOfEverySelectedBranch(t *testing.T) {
 		repoTarget{Owner: "o", Repo: "r"}, newTransitiveCache(), &engine.PhaseTimer{}); err != nil {
 		t.Fatalf("collectOneRepo: %v", err)
 	}
-	if want := []string{"a.yml", "b.yml", "c.yml"}; !slices.Equal(queried, want) {
+	if want := []string{"a.yml", "b.yml"}; !slices.Equal(queried, want) {
 		t.Errorf("run history requested for %v, want %v", queried, want)
 	}
 }
@@ -478,8 +454,12 @@ func TestNormalizeJobsJoinsPRTRunsToWorkflowFile(t *testing.T) {
 	if err := collectPRTRuns(context.Background(), newTestClient(srv), engine.CurrentPhase{RunDir: run}, "o", "r", "", []string{"a.yml"}); err != nil {
 		t.Fatalf("collectPRTRuns: %v", err)
 	}
-	for _, name := range []string{"a.yml", "b.yml"} {
-		path := filepath.Join(run, engine.CollectWorkflowYAMLBranch("r", "main", true, name))
+	for _, f := range []struct {
+		branch    string
+		isDefault bool
+		name      string
+	}{{"main", true, "a.yml"}, {"main", true, "b.yml"}, {"dev", false, "a.yml"}} {
+		path := filepath.Join(run, engine.CollectWorkflowYAMLBranch("r", f.branch, f.isDefault, f.name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -494,12 +474,31 @@ func TestNormalizeJobsJoinsPRTRunsToWorkflowFile(t *testing.T) {
 	}
 	got := map[string]string{}
 	for _, j := range jobs {
-		got[j.WorkflowFilename] = j.PRTRunHistory
+		got[j.Branch+"/"+j.WorkflowFilename] = j.PRTRunHistory
 	}
-	want := map[string]string{"a.yml": prtLikelyBlocked, "b.yml": prtHistoryUnknown}
+	want := map[string]string{"main/a.yml": prtLikelyBlocked, "main/b.yml": prtHistoryUnknown, "dev/a.yml": prtNotApplicable}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("prt_run_history by workflow = %v, want %v", got, want)
+		t.Errorf("prt_run_history by branch/workflow = %v, want %v", got, want)
 	}
+
+	t.Run("legacy scan without instance metadata", func(t *testing.T) {
+		if err := os.Remove(filepath.Join(run, engine.CollectPRTRuns("r"))); err != nil {
+			t.Fatal(err)
+		}
+		jobs, err := normalizeJobs(context.Background(), engine.PriorPhase{RunDir: run}, engine.CurrentPhase{RunDir: run}, "o", &engine.PhaseTimer{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, j := range jobs {
+			if j.Branch == "dev" && j.WorkflowFilename == "a.yml" {
+				if j.PRTRunHistory != prtHistoryUnknown || strings.Contains(j.PRTRunEvidence, "default branch's copy") {
+					t.Errorf("unexpected legacy branch verdict: %s (%s)", j.PRTRunHistory, j.PRTRunEvidence)
+				}
+				return
+			}
+		}
+		t.Fatal("missing dev/a.yml")
+	})
 }
 
 func prtEndToEnd(t *testing.T, rule *detect.Rule, on string, runs []prtRun) (JobFact, map[string]any, finding.Finding) {
@@ -560,16 +559,13 @@ func TestPRTRunEvidenceDoesNotSuppressFinding(t *testing.T) {
 	rule := loadSpineRule(t)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			rec, job, f := prtEndToEnd(t, rule, tc.on, parseRuns(t, reactBlocked))
+			rec, _, f := prtEndToEnd(t, rule, tc.on, parseRuns(t, reactBlocked))
 
 			if got := slices.Sorted(slices.Values(rec.Triggers)); !slices.Equal(got, slices.Sorted(slices.Values(tc.wantTriggers))) {
 				t.Errorf("triggers = %v, want %v", got, tc.wantTriggers)
 			}
 			if rec.PRTRunHistory != tc.wantStatus {
 				t.Errorf("prt_run_history = %q, want %q", rec.PRTRunHistory, tc.wantStatus)
-			}
-			if job["prt_newest_run_at"] != "2026-12-08T03:14:57+00:00" || job["prt_runs_failed"] != float64(3) {
-				t.Errorf("prt_newest_run_at, prt_runs_failed = %v, %v; want 2026-12-08T03:14:57+00:00, 3", job["prt_newest_run_at"], job["prt_runs_failed"])
 			}
 
 			evidence := strings.Join(f.Evidence, "\n")

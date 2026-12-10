@@ -111,6 +111,8 @@ func normalizeJobs(ctx context.Context, prior engine.PriorPhase, cp engine.Curre
 				timer.Errors = append(timer.Errors, fmt.Sprintf("%s: %v", relpath, err))
 				continue
 			}
+			prt := newPRTBlockInput(visibility, ghes, prtRuns, yamlName)
+			prt.nonDefaultBranch = !isDefault
 			records, err := normalizeWorkflowText(string(text), normalizeCtx{
 				org:            org,
 				repo:           repo,
@@ -121,7 +123,7 @@ func normalizeJobs(ctx context.Context, prior engine.PriorPhase, cp engine.Curre
 				orgDefault:     orgDefault,
 				refResolutions: refResolutions,
 				secretScopes:   secretScopes,
-				prt:            newPRTBlockInput(visibility, ghes, prtRuns, yamlName),
+				prt:            prt,
 			})
 			if err != nil {
 				timer.Errors = append(timer.Errors, fmt.Sprintf("%s: %v", relpath, err))
@@ -509,7 +511,6 @@ func normalizeJob(in jobInputs) (JobFact, bool) {
 	}
 
 	prtStatus, prtEvidence := prtBlockEvidence(in.triggers, in.prt)
-	prtNewestRunAt, prtRunsFailed := prtRunFacts(in.prt.runs)
 
 	return JobFact{
 		ID:         engine.JobKey(in.repo, in.branch, in.isDefaultBranch, in.workflowFilename, in.jobID),
@@ -528,8 +529,6 @@ func normalizeJob(in jobInputs) (JobFact, bool) {
 		TriggerClassSummary: triggerClassSummary(in.triggers),
 		PRTRunHistory:       prtStatus,
 		PRTRunEvidence:      prtEvidence,
-		PRTNewestRunAt:      prtNewestRunAt,
-		PRTRunsFailed:       prtRunsFailed,
 
 		AttackerContextFieldsReferenced:        attackerAll,
 		AttackerContextFieldsReferencedExec:    attackerExec,

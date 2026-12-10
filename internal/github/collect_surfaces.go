@@ -306,12 +306,13 @@ func collectActionsSettings(ctx context.Context, gh GitHub, cp engine.CurrentPha
 func collectPRTRuns(ctx context.Context, gh GitHub, cp engine.CurrentPhase, org, repo, baseURL string, workflows []string) error {
 	src := fmt.Sprintf("/repos/%s/%s/actions/workflows/*/runs?event=pull_request_target", org, repo)
 	runs := map[string]any{}
-	if isEnterpriseServer(baseURL) {
+	ghes := isEnterpriseServer(baseURL)
+	writeRuns := func() error {
 		return envelope(cp, engine.CollectPRTRuns(repo), "00_collect_prt_runs.py", src,
-			map[string]any{"enterprise_server": true, "workflows": runs})
+			map[string]any{"enterprise_server": ghes, "workflows": runs})
 	}
-	if len(workflows) == 0 || repoVisibility(cp.RunDir, repo) != "public" {
-		return nil
+	if ghes || len(workflows) == 0 || repoVisibility(cp.RunDir, repo) != "public" {
+		return writeRuns()
 	}
 	query := url.Values{"event": []string{"pull_request_target"}, "per_page": []string{"3"}}.Encode()
 	for _, wf := range workflows {
@@ -324,7 +325,7 @@ func collectPRTRuns(ctx context.Context, gh GitHub, cp engine.CurrentPhase, org,
 			break
 		}
 	}
-	return envelope(cp, engine.CollectPRTRuns(repo), "00_collect_prt_runs.py", src, map[string]any{"workflows": runs})
+	return writeRuns()
 }
 
 // The list endpoints return summaries only, so per-id detail is fetched for the
