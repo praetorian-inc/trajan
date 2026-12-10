@@ -274,6 +274,14 @@ func TestPRTRunFacts(t *testing.T) {
 	})
 }
 
+func writeRepoVisibility(t *testing.T, run, visibility string) {
+	t.Helper()
+	repoFile := map[string]any{"data": map[string]any{"repo": map[string]any{"visibility": visibility}}}
+	if err := engine.WriteJSON(filepath.Join(run, engine.CollectRepo("r")), repoFile); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCollectPRTRunsThenLoadPRTRuns(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -293,9 +301,6 @@ func TestCollectPRTRunsThenLoadPRTRuns(t *testing.T) {
 		{"GitHub Enterprise Server is recorded, not queried", "public", "https://ghes.example", "ci.yml", 0, true, true, ""},
 		{"GitHub Enterprise Server is recorded even with no workflow", "public", "https://ghes.example", "", 0, true, true, ""},
 		{"public repo with no workflow is never queried", "public", "", "", 0, false, false, ""},
-		// Workflow files are stored under GHKey(name), so the history must be keyed
-		// the same way for normalize's per-file lookup to find it.
-		{"key matches how workflow files are stored", "public", "", "release candidate.yml", 1, true, false, engine.GHKey("release candidate.yml")},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -308,10 +313,7 @@ func TestCollectPRTRunsThenLoadPRTRuns(t *testing.T) {
 
 			run := t.TempDir()
 			if tc.visibility != "" {
-				repoFile := map[string]any{"data": map[string]any{"repo": map[string]any{"visibility": tc.visibility}}}
-				if err := engine.WriteJSON(filepath.Join(run, engine.CollectRepo("r")), repoFile); err != nil {
-					t.Fatal(err)
-				}
+				writeRepoVisibility(t, run, tc.visibility)
 			}
 
 			var workflows []string
@@ -443,10 +445,7 @@ func TestCollectPRTRunsSoftFailures(t *testing.T) {
 			defer srv.Close()
 
 			run := t.TempDir()
-			repoFile := map[string]any{"data": map[string]any{"repo": map[string]any{"visibility": "public"}}}
-			if err := engine.WriteJSON(filepath.Join(run, engine.CollectRepo("r")), repoFile); err != nil {
-				t.Fatal(err)
-			}
+			writeRepoVisibility(t, run, "public")
 			err := collectPRTRuns(context.Background(), newTestClient(srv), engine.CurrentPhase{RunDir: run}, "o", "r", "", []string{"a.yml", "b.yml"})
 			if err != nil {
 				t.Fatalf("collectPRTRuns: %v", err)
@@ -463,6 +462,43 @@ func TestCollectPRTRunsSoftFailures(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// normalizeJobs joins collect's repo visibility, prt-runs envelope and
+// workflow files; only a run dir written by collect exercises that join.
+func TestNormalizeJobsJoinsPRTRunsToWorkflowFile(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(reactBlocked))
+	}))
+	defer srv.Close()
+
+	run := t.TempDir()
+	writeRepoVisibility(t, run, "public")
+	if err := collectPRTRuns(context.Background(), newTestClient(srv), engine.CurrentPhase{RunDir: run}, "o", "r", "", []string{"a.yml"}); err != nil {
+		t.Fatalf("collectPRTRuns: %v", err)
+	}
+	for _, name := range []string{"a.yml", "b.yml"} {
+		path := filepath.Join(run, engine.CollectWorkflowYAMLBranch("r", "main", true, name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("on: pull_request_target\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	jobs, err := normalizeJobs(context.Background(), engine.PriorPhase{RunDir: run}, engine.CurrentPhase{RunDir: run}, "o", &engine.PhaseTimer{})
+	if err != nil {
+		t.Fatalf("normalizeJobs: %v", err)
+	}
+	got := map[string]string{}
+	for _, j := range jobs {
+		got[j.WorkflowFilename] = j.PRTRunHistory
+	}
+	want := map[string]string{"a.yml": prtLikelyBlocked, "b.yml": prtHistoryUnknown}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("prt_run_history by workflow = %v, want %v", got, want)
 	}
 }
 
