@@ -591,6 +591,29 @@ func TestInstanceEndpoints(t *testing.T) {
 	}
 }
 
+func TestIsEnterpriseServer(t *testing.T) {
+	cases := []struct {
+		root string
+		want bool
+	}{
+		{"", false},
+		{"   ", false},
+		{"https://acme.ghe.com", false},
+		{"https://acme.ghe.com/", false},
+		{"https://ghes.example", true},
+		{"https://ghes.example/", true},
+		{"https://corp.example/github", true},
+		{"https://notghe.com", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.root, func(t *testing.T) {
+			if got := isEnterpriseServer(tc.root); got != tc.want {
+				t.Errorf("isEnterpriseServer(%q) = %v, want %v", tc.root, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestPaginateRefusesForeignNextLink(t *testing.T) {
 	var foreignHits atomic.Int32
 	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

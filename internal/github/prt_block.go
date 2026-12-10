@@ -19,7 +19,6 @@ const (
 	prtLikelyBlocked    = "likely_blocked"
 	prtNotRunSinceBlock = "not_run_since_block"
 	prtHistoryUnknown   = "unknown"
-	prtBlockDateLayout  = "2006-01-02"
 	prtBlockName        = "GitHub's pull_request_target default block (public repos, from 2026-12-02)"
 	prtPolicyOverride   = "unless an Actions policy re-allows it"
 )
@@ -35,6 +34,7 @@ type prtRun struct {
 // never collected or could not be read.
 type prtBlockInput struct {
 	visibility string
+	ghes       bool
 	runs       []prtRun
 	collected  bool
 }
@@ -63,6 +63,9 @@ func prtBlockEvidence(triggers []string, in prtBlockInput) (status, sentence str
 	case !slices.Contains(triggers, "pull_request_target"):
 		status = prtNotApplicable
 		conclusion = prtBlockName + " does not apply to this workflow: it has no pull_request_target trigger."
+	case in.ghes:
+		status = prtNotApplicable
+		conclusion = prtBlockName + " does not apply: the repo is on GitHub Enterprise Server, which has no such block."
 	case in.visibility != "" && in.visibility != "public":
 		status = prtNotApplicable
 		conclusion = fmt.Sprintf("%s does not apply: the repo is %s.", prtBlockName, in.visibility)
@@ -82,61 +85,65 @@ func prtBlockEvidence(triggers []string, in prtBlockInput) (status, sentence str
 	return status, conclusion
 }
 
+// The sentences are fixed per status because they are hashed into the finding
+// fingerprint; run dates and counts live in prtRunFacts instead.
 func prtRunsVerdict(runs []prtRun) (status, sentence string) {
+	postBlock := slices.ContainsFunc(runs, func(r prtRun) bool { return !r.CreatedAt.Before(prtDefaultBlockStart) })
+	switch {
+	case prtRunsBlocked(runs):
+		return prtLikelyBlocked, "The 3 newest pull_request_target runs all failed to start (startup_failure) after GitHub's default block began on 2026-12-02, so the trigger is likely blocked " + prtPolicyOverride + "."
+	case !postBlock:
+		return prtNotRunSinceBlock, "No pull_request_target run has happened since GitHub's default block began on 2026-12-02. GitHub blocks it by default on public repos " + prtPolicyOverride + "; this is not confirmed."
+	case !prtRunFailedToStart(runs[0]):
+		return prtLive, "The newest pull_request_target run started after GitHub's default block began on 2026-12-02, so the trigger is live."
+	}
+	return prtHistoryUnknown, "The pull_request_target run history is inconclusive, so whether " + prtBlockName + " applies is not established."
+}
+
+// Structured facts for the job; no rule template references them, so they
+// never reach the fingerprint. Both are nil when no runs were collected.
+func prtRunFacts(runs []prtRun) (newestRunAt *string, runsFailed *int) {
+	if len(runs) == 0 {
+		return nil, nil
+	}
 	failed := 0
 	for _, r := range runs {
 		if prtRunFailedToStart(r) {
 			failed++
 		}
 	}
-	facts := "No pull_request_target runs were found."
-	if len(runs) > 0 {
-		facts = fmt.Sprintf("Of the newest %d pull_request_target runs, %d failed to start (startup_failure); the newest run was on %s.",
-			len(runs), failed, runs[0].CreatedAt.UTC().Format(prtBlockDateLayout))
-	}
-
-	if i := slices.IndexFunc(runs, func(r prtRun) bool {
-		return !prtRunFailedToStart(r) && !r.CreatedAt.Before(prtDefaultBlockStart)
-	}); i >= 0 {
-		return prtLive, fmt.Sprintf("%s A run started on %s, after GitHub's default block began on 2026-12-02, so the pull_request_target trigger is live.",
-			facts, runs[i].CreatedAt.UTC().Format(prtBlockDateLayout))
-	}
-	if prtRunsBlocked(runs) {
-		return prtLikelyBlocked, fmt.Sprintf("%s All of them are after GitHub's default block began on 2026-12-02, so the pull_request_target trigger is likely blocked %s.",
-			facts, prtPolicyOverride)
-	}
-	if !slices.ContainsFunc(runs, func(r prtRun) bool { return !r.CreatedAt.Before(prtDefaultBlockStart) }) {
-		return prtNotRunSinceBlock, fmt.Sprintf("%s No run since GitHub's default block began on 2026-12-02. GitHub blocks pull_request_target by default on public repos %s; this is not confirmed.",
-			facts, prtPolicyOverride)
-	}
-	return prtHistoryUnknown, fmt.Sprintf("%s Fewer than 3 runs since GitHub's default block began on 2026-12-02 are available and none of them started, so whether the block applies is not established.", facts)
+	at := engine.IsoformatUTC(runs[0].CreatedAt)
+	return &at, &failed
 }
 
 func unaffectedTriggers(triggers []string) []string {
 	return slices.DeleteFunc(slices.Clone(triggers), func(t string) bool { return !slices.Contains(prtUnaffectedTriggers, t) })
 }
 
-func newPRTBlockInput(visibility string, runs map[string][]prtRun, workflow string) prtBlockInput {
+func newPRTBlockInput(visibility string, ghes bool, runs map[string][]prtRun, workflow string) prtBlockInput {
 	r, collected := runs[workflow]
-	return prtBlockInput{visibility: visibility, runs: r, collected: collected}
+	return prtBlockInput{visibility: visibility, ghes: ghes, runs: r, collected: collected}
 }
 
-func loadPRTRuns(prior engine.PriorPhase, repo string) map[string][]prtRun {
+// ghes reports the instance kind collect recorded; normalize may run without
+// the --url collect used.
+func loadPRTRuns(prior engine.PriorPhase, repo string) (runs map[string][]prtRun, ghes bool) {
 	var env struct {
 		Data struct {
-			Workflows map[string]*struct {
+			EnterpriseServer bool `json:"enterprise_server"`
+			Workflows        map[string]*struct {
 				WorkflowRuns []prtRun `json:"workflow_runs"`
 			} `json:"workflows"`
 		} `json:"data"`
 	}
 	if engine.ReadJSON(prior.Abs(engine.CollectPRTRuns(repo)), &env) != nil {
-		return nil
+		return nil, false
 	}
-	runs := map[string][]prtRun{}
+	runs = map[string][]prtRun{}
 	for wf, r := range env.Data.Workflows {
 		if r != nil {
 			runs[engine.GHKey(wf)] = r.WorkflowRuns
 		}
 	}
-	return runs
+	return runs, env.Data.EnterpriseServer
 }

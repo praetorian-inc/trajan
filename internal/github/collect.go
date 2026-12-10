@@ -221,7 +221,7 @@ func collectOneRepo(ctx context.Context, cfg *engine.Config, gh GitHub, cp engin
 	}
 	written += stats.total()
 	sf("prt-runs", func(ctx context.Context) error {
-		return collectPRTRuns(ctx, gh, cp, org, repo, stats.PRTWorkflows)
+		return collectPRTRuns(ctx, gh, cp, org, repo, cfg.BaseURL, stats.PRTWorkflows)
 	})
 
 	selected, selErrs := selectBranchesToScan(ctx, cfg, gh, cp, org, repo, def)

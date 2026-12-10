@@ -298,13 +298,23 @@ func collectActionsSettings(ctx context.Context, gh GitHub, cp engine.CurrentPha
 		fmt.Sprintf("/repos/%s/%s/actions/permissions[*]", org, repo), data)
 }
 
-// GitHub blocks pull_request_target by default only on public repos. The three
-// most recent runs are enough for normalize to tell a blocked workflow apart.
-func collectPRTRuns(ctx context.Context, gh GitHub, cp engine.CurrentPhase, org, repo string, workflows []string) error {
-	if len(workflows) == 0 || repoVisibility(cp.RunDir, repo) != "public" {
+// GitHub blocks pull_request_target by default only on public repos of
+// github.com and GHE.com. The three most recent runs are enough for normalize
+// to tell a blocked workflow apart. A GHES instance is recorded, not queried,
+// so normalize can report that the block does not apply there.
+func collectPRTRuns(ctx context.Context, gh GitHub, cp engine.CurrentPhase, org, repo, baseURL string, workflows []string) error {
+	if len(workflows) == 0 {
 		return nil
 	}
+	src := fmt.Sprintf("/repos/%s/%s/actions/workflows/*/runs?event=pull_request_target", org, repo)
 	runs := map[string]any{}
+	if isEnterpriseServer(baseURL) {
+		return envelope(cp, engine.CollectPRTRuns(repo), "00_collect_prt_runs.py", src,
+			map[string]any{"enterprise_server": true, "workflows": runs})
+	}
+	if repoVisibility(cp.RunDir, repo) != "public" {
+		return nil
+	}
 	query := url.Values{"event": []string{"pull_request_target"}, "per_page": []string{"3"}}.Encode()
 	for _, wf := range workflows {
 		raw, status, err := softGet(ctx, gh, fmt.Sprintf("/repos/%s/%s/actions/workflows/%s/runs?%s", org, repo, url.PathEscape(wf), query))
@@ -316,8 +326,7 @@ func collectPRTRuns(ctx context.Context, gh GitHub, cp engine.CurrentPhase, org,
 			break
 		}
 	}
-	return envelope(cp, engine.CollectPRTRuns(repo), "00_collect_prt_runs.py",
-		fmt.Sprintf("/repos/%s/%s/actions/workflows/*/runs?event=pull_request_target", org, repo), map[string]any{"workflows": runs})
+	return envelope(cp, engine.CollectPRTRuns(repo), "00_collect_prt_runs.py", src, map[string]any{"workflows": runs})
 }
 
 // The list endpoints return summaries only, so per-id detail is fetched for the
