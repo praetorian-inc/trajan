@@ -298,6 +298,36 @@ func collectActionsSettings(ctx context.Context, gh GitHub, cp engine.CurrentPha
 		fmt.Sprintf("/repos/%s/%s/actions/permissions[*]", org, repo), data)
 }
 
+// GitHub blocks pull_request_target by default only on public repos of
+// github.com and GHE.com. The three most recent runs are enough for normalize
+// to tell a blocked workflow apart. A GHES instance is recorded, not queried,
+// so normalize can report that the block does not apply there, whatever
+// workflows the repo has.
+func collectPRTRuns(ctx context.Context, gh GitHub, cp engine.CurrentPhase, org, repo, baseURL string, workflows []string) error {
+	src := fmt.Sprintf("/repos/%s/%s/actions/workflows/*/runs?event=pull_request_target", org, repo)
+	runs := map[string]any{}
+	ghes := isEnterpriseServer(baseURL)
+	writeRuns := func() error {
+		return envelope(cp, engine.CollectPRTRuns(repo), "00_collect_prt_runs.py", src,
+			map[string]any{"enterprise_server": ghes, "workflows": runs})
+	}
+	if ghes || len(workflows) == 0 || repoVisibility(cp.RunDir, repo) != "public" {
+		return writeRuns()
+	}
+	query := url.Values{"event": []string{"pull_request_target"}, "per_page": []string{"3"}}.Encode()
+	for _, wf := range workflows {
+		raw, status, err := softGet(ctx, gh, fmt.Sprintf("/repos/%s/%s/actions/workflows/%s/runs?%s", org, repo, url.PathEscape(wf), query))
+		if err != nil {
+			return err
+		}
+		runs[wf] = rawOrNull(raw)
+		if status == 403 {
+			break
+		}
+	}
+	return writeRuns()
+}
+
 // The list endpoints return summaries only, so per-id detail is fetched for the
 // rules[]/bypass_actors[] that branch selection and scans need.
 func collectRulesets(ctx context.Context, gh GitHub, cp engine.CurrentPhase, org, repo string) error {

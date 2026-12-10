@@ -33,6 +33,10 @@ func CollectActionsSettings(repo string) string {
 	return path.Join(DirCollect, "actions-settings", GHKey(repo)+".json")
 }
 
+func CollectPRTRuns(repo string) string {
+	return path.Join(DirCollect, "prt-runs", GHKey(repo)+".json")
+}
+
 func CollectRulesetsOrg(org string) string {
 	return path.Join(DirCollect, "rulesets", GHKey(org)+".json")
 }

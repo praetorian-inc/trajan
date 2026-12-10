@@ -220,6 +220,9 @@ func collectOneRepo(ctx context.Context, cfg *engine.Config, gh GitHub, cp engin
 		return written, err
 	}
 	written += stats.total()
+	// pull_request_target runs the default branch's copy of a workflow, so only
+	// its files have run history worth querying.
+	prtWorkflows := stats.PRTWorkflows
 
 	selected, selErrs := selectBranchesToScan(ctx, cfg, gh, cp, org, repo, def)
 	selected, slugErrs := dropAmbiguousBranchSlugs(repo, selected)
@@ -237,6 +240,9 @@ func collectOneRepo(ctx context.Context, cfg *engine.Config, gh GitHub, cp engin
 		}
 		written += stats.total()
 	}
+	sf("prt-runs", func(ctx context.Context) error {
+		return collectPRTRuns(ctx, gh, cp, org, repo, cfg.BaseURL, prtWorkflows)
+	})
 	return written, nil
 }
 
@@ -329,6 +335,18 @@ func defaultBranch(cp engine.CurrentPhase, repo string) string {
 		}
 	}
 	return "main"
+}
+
+func repoVisibility(runDir, repo string) string {
+	var env struct {
+		Data struct {
+			Repo struct {
+				Visibility string `json:"visibility"`
+			} `json:"repo"`
+		} `json:"data"`
+	}
+	_ = engine.ReadJSON(filepath.Join(runDir, engine.CollectRepo(repo)), &env)
+	return env.Data.Repo.Visibility
 }
 
 // Optional surfaces must never abort the run, so every failure is recorded and

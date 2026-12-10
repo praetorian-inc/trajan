@@ -23,6 +23,7 @@ where:
 evidence:
   - "Gate strength: {{ if_conditions_summary.gate_strength }} (raw: {{ if_conditions_summary.raw }})"
   - "Trigger: {{ triggers }}; checkout PR ref + exec checked-out code"
+  - "{{ prt_run_evidence }}"
 
 remediation_hint: >
   Replace the label/author-association gate with a strong actor gate (e.g. an
