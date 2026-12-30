@@ -22,6 +22,7 @@ evidence:
   - "Checkout of attacker-controlled PR head ref ({{ attacker_context_fields_referenced }})"
   - "Executes checked-out code via sinks: {{ sinks }}"
   - "Gate strength: {{ if_conditions_summary.gate_strength }}"
+  - "{{ prt_run_evidence }}"
 
 remediation_hint: >
   Replace pull_request_target with pull_request, OR add a strong actor-based

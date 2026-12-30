@@ -113,6 +113,8 @@ type JobFact struct {
 	Triggers            []string                 `json:"triggers"`
 	TriggerFilters      map[string]TriggerFilter `json:"trigger_filters"`
 	TriggerClassSummary TriggerClassSummary      `json:"trigger_class_summary"`
+	PRTRunHistory       string                   `json:"prt_run_history"`
+	PRTRunEvidence      string                   `json:"prt_run_evidence"`
 
 	AttackerContextFieldsReferenced        []string `json:"attacker_context_fields_referenced"`
 	AttackerContextFieldsReferencedExec    []string `json:"attacker_context_fields_referenced_exec"`

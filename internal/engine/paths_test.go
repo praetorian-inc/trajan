@@ -16,6 +16,7 @@ func TestCollectPaths(t *testing.T) {
 		{"CollectOrg", CollectOrg("acme"), "00-collect/org/acme.json"},
 		{"CollectRepo", CollectRepo("repo1"), "00-collect/repos/repo1.json"},
 		{"CollectActionsSettings", CollectActionsSettings("repo1"), "00-collect/actions-settings/repo1.json"},
+		{"CollectPRTRuns", CollectPRTRuns("repo1"), "00-collect/prt-runs/repo1.json"},
 		{"CollectWorkflowYAML", CollectWorkflowYAML("repo1", "ci.yml"), "00-collect/workflows/repo1/ci.yml"},
 		{"CollectWorkflowMeta", CollectWorkflowMeta("repo1", "ci.yml"), "00-collect/workflows/repo1/ci.yml.meta.json"},
 		{"CollectActionYAML", CollectActionYAML("actions", "checkout", "", "v4"),

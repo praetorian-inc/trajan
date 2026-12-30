@@ -22,6 +22,7 @@ where:
 evidence:
   - "PRT-class trigger checks out PR ref and uses local actions {{ local_composite_actions_used }}"
   - "Provenance: {{ _provenance.workflow_file }}:{{ _provenance.yaml_line_range }}"
+  - "{{ prt_run_evidence }}"
 
 remediation_hint: >
   Restore the local action body from the base ref before invoking it, OR switch

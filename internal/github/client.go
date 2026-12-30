@@ -29,8 +29,21 @@ const (
 	dataResidencySuffix = ".ghe.com"
 )
 
+func trimRoot(root string) string { return strings.TrimRight(engine.StripUserinfo(root), "/") }
+
+// isEnterpriseServer is true for a self-hosted GHES root; github.com (empty
+// root) and GHE.com data-residency hosts are not.
+func isEnterpriseServer(root string) bool {
+	root = trimRoot(root)
+	if root == "" {
+		return false
+	}
+	_, dataResidency := dataResidencyHost(root)
+	return !dataResidency
+}
+
 func instanceEndpoints(root string) (apiBase, graphQL, cloneBase string) {
-	root = strings.TrimRight(engine.StripUserinfo(root), "/")
+	root = trimRoot(root)
 	if root == "" {
 		return dotComAPIBase, dotComGraphQL, dotComCloneBase
 	}
